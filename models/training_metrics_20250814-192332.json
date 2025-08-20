@@ -1,0 +1,40 @@
+{
+  "run_timestamp": "20250814-192332",
+  "data_file": "hybrid_synthetic_sql_dataset_v5.csv",
+  "n_train": 19200,
+  "n_test": 4800,
+  "threshold_default": 0.5,
+  "threshold_best_f1": 0.49,
+  "metrics_at_0.5": {
+    "accuracy": 0.9327083333333334,
+    "roc_auc": 0.9832242063492064,
+    "confusion_matrix": [
+      [
+        2878,
+        242
+      ],
+      [
+        81,
+        1599
+      ]
+    ]
+  },
+  "metrics_at_best": {
+    "accuracy": 0.9339583333333333,
+    "roc_auc": 0.9832242063492064,
+    "confusion_matrix": [
+      [
+        2874,
+        246
+      ],
+      [
+        71,
+        1609
+      ]
+    ]
+  },
+  "class_balance": {
+    "0": 15600,
+    "1": 8400
+  }
+}

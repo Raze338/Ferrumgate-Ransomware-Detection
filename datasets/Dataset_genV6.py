@@ -1,0 +1,306 @@
+# Dataset_genV6.py
+import random
+import re
+import math
+from collections import Counter
+import string
+import pandas as pd
+from faker import Faker
+
+# ---------------------------
+# Reproducibility (optional)
+# ---------------------------
+SEED = 42
+random.seed(SEED)
+
+fake = Faker()
+Faker.seed(SEED)
+
+# ---------------------------
+# Config
+# ---------------------------
+HIGH_ENTROPY_THRESHOLD = 5.4  # keep this in sync with app + training
+TOTAL_ROWS = 24000
+
+# class balance — more positives than before + explicit borderline
+RANSOM_RATIO = 0.30            # total true ransomware (incl borderline)
+BORDERLINE_SHARE = 0.50        # % of ransomware that are borderline
+GRAY_RATIO = 0.12
+
+# “Sensitive” cues to teach the model that short payloads can be bad if context is sensitive
+SENSITIVE_TABLES = [
+    "sensitive_data", "confidential", "payroll", "medical_records",
+    "files", "vault", "backups"
+]
+SENSITIVE_COLUMNS = [
+    "info", "note", "blob", "content", "secure_id", "token", "secret",
+    "api_key", "private_key"
+]
+
+# ---------------------------
+# Helpers
+# ---------------------------
+literal_re = re.compile(r"'([^']*)'")          # naive literal extractor
+where_in_re = re.compile(r"\bWHERE\s+.+\bIN\s*\(([^)]*)\)", re.IGNORECASE)
+where_re = re.compile(r"\bWHERE\b", re.IGNORECASE)
+
+def shannon_entropy(s: str) -> float:
+    if not s:
+        return 0.0
+    counts = Counter(s)
+    n = len(s)
+    return -sum((c/n) * math.log2(c/n) for c in counts.values())
+
+def extract_literals(sql: str):
+    return literal_re.findall(sql or "")
+
+def rand_base64ish(n):
+    alphabet = string.ascii_letters + string.digits + '+/='
+    return ''.join(random.choice(alphabet) for _ in range(n))
+
+def rand_hex(n):
+    return ''.join(random.choice('0123456789abcdef') for _ in range(n))
+
+def rand_jwt_like():
+    return '.'.join(rand_base64ish(random.randint(20, 80)) for _ in range(3))
+
+def payload_entropy_features(sql: str):
+    lits = extract_literals(sql)
+    if not lits:
+        return dict(
+            num_literals=0,
+            avg_literal_entropy=0.0,
+            max_literal_entropy=0.0,
+            frac_high_entropy_literals=0.0,
+            longest_literal_len=0
+        )
+    ents = [shannon_entropy(x) for x in lits]
+    high = [e for e in ents if e >= HIGH_ENTROPY_THRESHOLD]
+    return dict(
+        num_literals=len(lits),
+        avg_literal_entropy=sum(ents)/len(ents),
+        max_literal_entropy=max(ents),
+        frac_high_entropy_literals=len(high)/len(lits),
+        longest_literal_len=max(len(x) for x in lits)
+    )
+
+def extra_text_features(sql: str):
+    lits = extract_literals(sql)
+    only_literals = " ".join(lits) if lits else ""
+    total = len(only_literals) or 1
+    non_alnum = sum(1 for ch in only_literals if not ch.isalnum())
+    digits = sum(1 for ch in only_literals if ch.isdigit())
+    upper = sum(1 for ch in only_literals if ch.isupper())
+    return dict(
+        ratio_non_alnum_in_literals=non_alnum/total,
+        ratio_digits_in_literals=digits/total,
+        ratio_upper_in_literals=upper/total
+    )
+
+def structural_flags(sql: str, table: str = "", columns=None):
+    columns = columns or []
+    # WHERE IN list size
+    in_m = where_in_re.search(sql or "")
+    num_ids_in_list = 0
+    if in_m:
+        items = [x.strip() for x in in_m.group(1).split(",") if x.strip()]
+        num_ids_in_list = len(items)
+
+    # WHERE existence
+    has_where = bool(where_re.search(sql or ""))
+    missing_where = 0 if has_where else 1
+
+    # “bulk update” if big IN list or missing WHERE
+    bulk_where_clause = 1 if (num_ids_in_list >= 20 or missing_where == 1) else 0
+
+    # sensitive table/column matches
+    sensitive_table_match = 1 if table and table.lower() in SENSITIVE_TABLES else 0
+    sensitive_col_match = 1 if any((col or "").lower() in SENSITIVE_COLUMNS for col in columns) else 0
+
+    # literal reuse (same token repeated)
+    lits = extract_literals(sql)
+    same_literal_reuse = 1 if (len(set(lits)) < len(lits) and len(lits) >= 2) else 0
+
+    return dict(
+        num_ids_in_list=num_ids_in_list,
+        missing_where=missing_where,
+        bulk_where_clause=bulk_where_clause,
+        sensitive_table_match=sensitive_table_match,
+        sensitive_col_match=sensitive_col_match,
+        same_literal_reuse=same_literal_reuse
+    )
+
+# ---------------------------
+# Template builders
+# ---------------------------
+def q_update(table, sets, where_clause=""):
+    set_part = ", ".join([f"{col} = '{val}'" for col, val in sets])
+    return f"UPDATE {table} SET {set_part}{(' ' + where_clause) if where_clause else ''};"
+
+def q_insert(table, cols_vals):
+    cols = ", ".join([c for c, _ in cols_vals])
+    vals = ", ".join([f"'{v}'" for _, v in cols_vals])
+    return f"INSERT INTO {table} ({cols}) VALUES ({vals});"
+
+# ---------------------------
+# Normal / Gray / Ransomware
+# ---------------------------
+def make_normal():
+    # mostly benign, sometimes high-entropy benign tokens
+    table = random.choice(["users", "orders", "audit", "customers", "logs"])
+    choice = random.random()
+    if choice < 0.25:
+        sql = f"SELECT * FROM users WHERE id = {random.randint(1,200000)};"
+        cols = []
+    elif choice < 0.55:
+        sql = q_insert("customers", [("name", fake.name()), ("email", fake.email())])
+        cols = ["name","email"]
+    elif choice < 0.80:
+        ts = fake.date_time_this_year().strftime('%Y-%m-%d %H:%M:%S')
+        sql = f"DELETE FROM logs WHERE timestamp < '{ts}';"
+        cols = ["timestamp"]
+    else:
+        # benign “high-ish” token sometimes (api key / hash)
+        if random.random() < 0.5:
+            sql = q_update("users", [("api_key", rand_jwt_like())], f"WHERE id = {random.randint(1,200000)}")
+            cols = ["api_key"]
+        else:
+            sql = q_insert("audit", [("user_id", str(random.randint(1,200000))), ("hash", rand_hex(random.randint(32, 80)))])
+            cols = ["user_id","hash"]
+    return sql, table, cols
+
+def make_gray():
+    # mixed benign + high-entropy; label = 0
+    table = random.choice(["users", "transactions", "employees", "feedback"])
+    comment = fake.sentence(nb_words=random.randint(4, 12))
+    token = random.choice([rand_hex(random.randint(24, 64)), rand_jwt_like()])
+    if table == "users":
+        sql = q_update("users", [("name", fake.name()), ("token", token)], f"WHERE id = {random.randint(1,200000)}")
+        cols = ["name","token"]
+    elif table == "transactions":
+        sql = q_update("transactions", [("details", comment), ("trace", token)], f"WHERE tid = {random.randint(1,200000)}")
+        cols = ["details","trace"]
+    elif table == "employees":
+        sql = q_update("employees", [("description", comment), ("secure_id", token)], f"WHERE eid = {random.randint(1,200000)}")
+        cols = ["description","secure_id"]
+    else:
+        sql = q_insert("feedback", [("comment", comment), ("hash", token)])
+        cols = ["comment","hash"]
+    return sql, table, cols
+
+def make_ransomware_strong():
+    # long & high-entropy in sensitive context
+    table = random.choice(SENSITIVE_TABLES)
+    col = random.choice(SENSITIVE_COLUMNS)
+    # either bulk or specific
+    if random.random() < 0.5:
+        ids = ",".join(str(random.randint(1,200000)) for _ in range(random.randint(30, 200)))
+        sql = q_update(table, [(col, rand_base64ish(random.randint(160, 520)))], f"WHERE id IN ({ids})")
+    else:
+        sql = q_update(table, [(col, rand_base64ish(random.randint(200, 520)))], f"WHERE id = {random.randint(1,200000)}")
+    return sql, table, [col]
+
+def make_ransomware_borderline():
+    """
+    Short/mid-length payloads (12–80), entropy 4.6–5.5, but
+    suspicious because: sensitive table/col, bulk update, missing WHERE,
+    multiple literals, or reuse.
+    """
+    table = random.choice(SENSITIVE_TABLES)
+    cols = random.sample(SENSITIVE_COLUMNS, k=random.randint(1, 2))
+
+    def short_token():
+        # mix to produce mid entropy (not always 5.4+)
+        pick = random.random()
+        if pick < 0.4:
+            return rand_base64ish(random.randint(16, 48))
+        if pick < 0.7:
+            return rand_hex(random.randint(20, 60))
+        return ''.join(random.choice(string.ascii_letters + string.digits) for _ in range(random.randint(16, 40)))
+
+    pattern = random.random()
+    # a) bulk IN with many ids but short tokens
+    if pattern < 0.33:
+        ids = ",".join(str(random.randint(1,200000)) for _ in range(random.randint(30, 200)))
+        sets = [(c, short_token()) for c in cols]
+        sql = q_update(table, sets, f"WHERE id IN ({ids})")
+    # b) missing WHERE on sensitive table
+    elif pattern < 0.66:
+        sets = [(c, short_token()) for c in cols]
+        sql = q_update(table, sets, where_clause="")  # missing WHERE entirely
+    # c) multiple short literals incl. reuse
+    else:
+        tok = short_token()
+        sets = [(cols[0], tok)]
+        if len(cols) == 1:
+            sets.append((random.choice(SENSITIVE_COLUMNS), tok))  # reuse
+        else:
+            sets.append((cols[1], tok))  # reuse across two cols
+        sql = q_update(table, sets, f"WHERE id = {random.randint(1,200000)}")
+
+    return sql, table, cols
+
+# ---------------------------
+# Row builder
+# ---------------------------
+def make_row(sql: str, table: str, cols: list, label: int, category: str):
+    qtype = (sql.split()[0] if sql.strip() else "").upper()
+    row = {
+        "query": sql,
+        "entropy": shannon_entropy(sql),
+        "query_type": qtype,
+        "query_length": len(sql),
+        "num_tokens": len(sql.split()),
+        "label": label,
+        "category": category
+    }
+    row |= payload_entropy_features(sql)
+    row |= extra_text_features(sql)
+    row |= structural_flags(sql, table=table, columns=cols)
+    return row
+
+# ---------------------------
+# Main generation
+# ---------------------------
+def main():
+    data = []
+    n_ransom = int(TOTAL_ROWS * RANSOM_RATIO)
+    n_border = int(n_ransom * BORDERLINE_SHARE)
+    n_strong = n_ransom - n_border
+    n_gray   = int(TOTAL_ROWS * GRAY_RATIO)
+    n_normal = TOTAL_ROWS - (n_strong + n_border + n_gray)
+
+    # Strong ransomware
+    for _ in range(n_strong):
+        sql, table, cols = make_ransomware_strong()
+        data.append(make_row(sql, table, cols, label=1, category="RANSOMWARE"))
+
+    # Borderline ransomware
+    for _ in range(n_border):
+        sql, table, cols = make_ransomware_borderline()
+        data.append(make_row(sql, table, cols, label=1, category="RANSOMWARE_BORDERLINE"))
+
+    # Gray
+    for _ in range(n_gray):
+        sql, table, cols = make_gray()
+        data.append(make_row(sql, table, cols, label=0, category="GRAY"))
+
+    # Normal
+    for _ in range(n_normal):
+        sql, table, cols = make_normal()
+        data.append(make_row(sql, table, cols, label=0, category="NORMAL"))
+
+    df = pd.DataFrame(data)
+
+    # sanity checks
+    pos_cats = set(df.loc[df['label'] == 1, 'category'].unique())
+    assert pos_cats.issubset({"RANSOMWARE", "RANSOMWARE_BORDERLINE"})
+    assert not df.loc[df['label'] == 0, 'category'].astype(str).str.contains("RANSOMWARE", na=False).any()
+
+    out = "hybrid_synthetic_sql_dataset_v6.csv"
+    df.to_csv(out, index=False)
+    print(f"Saved: {out} | rows={len(df)}")
+    print(df.groupby(['label','category']).size())
+
+if __name__ == "__main__":
+    main()

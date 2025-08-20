@@ -1,0 +1,16 @@
+feature,importance
+avg_literal_entropy,0.21029934919532858
+ratio_upper_in_literals,0.1830443060236386
+frac_high_entropy_literals,0.1260512181491899
+entropy,0.11907448335925183
+max_literal_entropy,0.10595944528371766
+longest_literal_len,0.06529209045547991
+query_length,0.06430278884176846
+ratio_non_alnum_in_literals,0.031358715754874804
+ratio_digits_in_literals,0.02779745917646755
+query_type_UPDATE,0.02221546945446936
+num_tokens,0.021808599483210917
+num_literals,0.01731747606083304
+query_type_INSERT,0.005476065857629981
+query_type_SELECT,2.53290413954353e-06
+query_type_DELETE,0.0
