@@ -50,6 +50,49 @@ SET GLOBAL general_log_file = '/var/log/mysql/general.log';
 ```
 Ensure the FerrumGate host has a service pointing to the DB’s internal IP (e.g. 172.28.28.2:3306).
 
+### 3. Ngrok Deployment for ML API
+
+#### 1. Install Ngrok
+
+On your **local machine** (or wherever the ML API is running):
+```bash
+# Linux / Mac
+curl -s https://ngrok-agent.s3.amazonaws.com/ngrok.asc | sudo tee /etc/apt/trusted.gpg.d/ngrok.asc >/dev/null
+echo "deb https://ngrok-agent.s3.amazonaws.com buster main" | sudo tee /etc/apt/sources.list.d/ngrok.list
+sudo apt update && sudo apt install ngrok
+```
+# Windows / Mac alternative: download installer from https://ngrok.com/download
+
+## Authenticate Ngrok with your account:
+```bash
+ngrok config add-authtoken <YOUR_NGROK_AUTHTOKEN>
+```
+
+#### 2. Run Ngrok
+
+Expose the local ML service (usually Flask/FastAPI running on port 5000):
+```bash
+ngrok http 5000
+```
+
+Ngrok will show a forwarding URL, e.g.:
+
+```bash
+Forwarding                    https://bbdb863cf9bc.ngrok-free.app -> http://localhost:5000
+```
+This HTTPS URL is what you’ll give to FerrumGate.
+
+#### 3. Update FerrumGate Configuration
+
+On the Host VM:
+- Edit /etc/ferrumgate/base.yaml (and /secure.install/docker.base.yaml)
+- Replace the placeholder under DEST_URL with the new Ngrok URL:
+
+```bash
+environment:
+  DEST_URL: "https://bbdb863cf9bc.ngrok-free.app/ingest_sql_batch"
+```
+
 ### 3. Rebuild FerrumGate with MLService
 Rebuild and bring up the modified stack:
 ```bash
@@ -101,8 +144,9 @@ mysql -h 172.28.28.2 -u fguser -p -D fg_test -e \
 At this point, the client tunnel disconnects, proving real-time detection + containment.
 
 ## Notes
-- Ngrok: Used as a temporary tunnel for forwarding ML API calls.
-Update DEST_URL in base.yaml (and docker.base.yaml in /secure.install) whenever a new Ngrok URL is issued.
+
+- Every time you stop and restart Ngrok, the forwarding URL changes. You must update it in base.yaml and rebuild the ML service before detection will work again.
+- For production use, consider a static Ngrok domain (paid feature) or reverse proxy (e.g., Nginx) to avoid constant updates.
 
 Rebuild the ML service afterward:
 ```bash
