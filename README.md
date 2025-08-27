@@ -9,7 +9,7 @@ The system integrates:
 
 ---
 
-## ⚙️ Prerequisites
+## Prerequisites
 
 1. **Host VM (FerrumGate Server)**  
    - Install FerrumGate by following the official [FerrumGate installation guide](https://ferrumgate.com/docs).  
@@ -26,9 +26,9 @@ The system integrates:
 
 ---
 
-## 📂 Repository Structure
+## Repository Structure
 
-## 🚀 Setup Instructions
+## Setup Instructions
 
 ### 1. Install FerrumGate (Host VM)
 Follow the official guide to bring up FerrumGate and verify it is running:
@@ -44,10 +44,10 @@ Copy the mlservice/ folder into /etc/ferrumgate/mlservice/.
 
 ### 2. Configure the Database
 On the Host VM, install MySQL/MariaDB and enable the general log:
-
+```bash
 SET GLOBAL general_log = 'ON';
 SET GLOBAL general_log_file = '/var/log/mysql/general.log';
-
+```
 Ensure the FerrumGate host has a service pointing to the DB’s internal IP (e.g. 172.28.28.2:3306).
 
 ### 3. Rebuild FerrumGate with MLService
@@ -58,6 +58,7 @@ docker compose -f base.yaml up -d --build mlservice
 ```
 
 Check logs:
+
 ```bash
 docker logs -f ferrumgate-mlservice-1
 ```
