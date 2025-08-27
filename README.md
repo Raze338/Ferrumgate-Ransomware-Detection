@@ -70,6 +70,8 @@ ngrok config add-authtoken <YOUR_NGROK_AUTHTOKEN>
 
 #### 2. Run Ngrok
 
+Download the app.py file from -> /Model Development Files/ml-standalone and run it. 
+
 Expose the local ML service (usually Flask/FastAPI running on port 5000):
 ```bash
 ngrok http 5000
