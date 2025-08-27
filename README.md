@@ -12,7 +12,7 @@ The system integrates:
 ## Prerequisites
 
 1. **Host VM (FerrumGate Server)**  
-   - Install FerrumGate by following the official [FerrumGate installation guide](https://ferrumgate.com/docs).  
+   - Install FerrumGate by following the official [FerrumGate installation guide](https://ferrumgate.com/docs/getting-started/).  
    - Set up your user account, networks, services, and gateways as described in their docs.  
    - Ensure Docker and Docker Compose are installed.
 
