@@ -61,7 +61,7 @@ curl -s https://ngrok-agent.s3.amazonaws.com/ngrok.asc | sudo tee /etc/apt/trust
 echo "deb https://ngrok-agent.s3.amazonaws.com buster main" | sudo tee /etc/apt/sources.list.d/ngrok.list
 sudo apt update && sudo apt install ngrok
 ```
-# Windows / Mac alternative: download installer from https://ngrok.com/download
+#### Windows / Mac alternative: download installer from https://ngrok.com/download
 
 ## Authenticate Ngrok with your account:
 ```bash
@@ -93,7 +93,7 @@ environment:
   DEST_URL: "https://bbdb863cf9bc.ngrok-free.app/ingest_sql_batch"
 ```
 
-### 3. Rebuild FerrumGate with MLService
+### 4. Rebuild FerrumGate with MLService
 Rebuild and bring up the modified stack:
 ```bash
 cd /etc/ferrumgate
@@ -107,7 +107,7 @@ docker logs -f ferrumgate-mlservice-1
 ```
 You should see the log tailing and posting batches to the ML API.
 
-### 4. Connect Client VM
+### 5. Connect Client VM
 On the client VM:
 
 1. Install FerrumGate Client.
