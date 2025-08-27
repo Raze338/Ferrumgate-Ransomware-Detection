@@ -1,0 +1,654 @@
+networks:
+  ferrum: null
+volumes:
+  redis: null
+  redis-intel: null
+  redis-local: null
+  redis-sentinel: null
+  redis-intel-sentinel: null
+  es: null
+  ferrum: null
+services:
+  redis:
+    image: redis:7-bullseye
+    command:
+      - /bin/bash
+      - -c
+      - 'CONF_FILE=/data/redis.conf
+
+        if [ ! -f $$CONF_FILE ];then
+
+        cat > $$CONF_FILE << EOF
+
+        requirepass ${REDIS_PASS}
+
+        masterauth ${REDIS_PASS}
+
+        protected-mode yes
+
+        daemonize no
+
+        tcp-backlog 511
+
+        timeout 0
+
+        tcp-keepalive 300
+
+        maxclients 100000
+
+        appendonly yes
+
+        dir /data
+
+        replica-announce-ip ${CLUSTER_NODE_IP}
+
+        replica-announce-port 6379
+
+        EOF
+
+        else
+
+        sed -i "s#^requirepass.*#requirepass ${REDIS_PASS}#g" $$CONF_FILE
+
+        sed -i "s#^masterauth.*#masterauth ${REDIS_PASS}#g" $$CONF_FILE
+
+        sed -i "s#^replica-announce-ip.*#replica-announce-ip ${CLUSTER_NODE_IP}#g"
+        $$CONF_FILE
+
+        fi
+
+
+
+        redis-server $$CONF_FILE
+
+        '
+    restart: always
+    ports:
+      - ${CLUSTER_NODE_IP}:6379:6379
+      - ${CLUSTER_NODE_IPW}:6379:6379
+    deploy:
+      mode: replicated
+      replicas: 1
+      restart_policy:
+        delay: 5s
+      placement:
+        constraints:
+          - Ferrum_Node=management
+    networks:
+      - ferrum
+    volumes:
+      - redis:/data
+    logging:
+      driver: local
+    profiles:
+      - master
+  redis-sentinel:
+    image: redis:7-bullseye
+    command:
+      - /bin/bash
+      - -c
+      - "CONF_FILE=/data/sentinel.conf\nif [ ! -f $$CONF_FILE ];then\necho \"\" >\
+        \ $$CONF_FILE\necho \"protected-mode no\" >> $$CONF_FILE\necho \"dir /data\"\
+        \ >> $$CONF_FILE\necho \"sentinel announce-ip ${CLUSTER_NODE_IP}\">>$$CONF_FILE\n\
+        echo \"sentinel announce-port 26379\">>$$CONF_FILE\necho \"sentinel monitor\
+        \ redis ${CLUSTER_REDIS_MASTER} 6379 ${CLUSTER_REDIS_QUORUM}\" >> $$CONF_FILE\n\
+        echo \"sentinel auth-pass redis ${REDIS_PASS}\" >> $$CONF_FILE \necho \"sentinel\
+        \ down-after-milliseconds redis 60000\" >> $$CONF_FILE\necho \"sentinel failover-timeout\
+        \ redis 180000\" >> $$CONF_FILE\necho \"sentinel parallel-syncs redis 1\"\
+        \ >> $$CONF_FILE\nelse\nsed -i \"s#^sentinel announce-ip.*#sentinel announce-ip\
+        \ ${CLUSTER_NODE_IP}#g\" $$CONF_FILE\nsed -i \"s#^sentinel auth-pass redis.*#sentinel\
+        \ auth-pass redis ${REDIS_PASS}#g\" $$CONF_FILE\nfi\nredis_master=\"${CLUSTER_NODE_PEERS}\"\
+        \nif [[ ! -z $${redis_master} ]] && [[ ${REDIS_HOST} == \"redis\"* ]];then\n\
+        \  echo \"starting sentinel\"\n  redis-server $$CONF_FILE --sentinel\nelse\n\
+        \  echo \"no redis cluster, closing sentinel\"\n  rm $$CONF_FILE\nfi\n"
+    restart: always
+    ports:
+      - ${CLUSTER_NODE_IP}:26379:26379
+    deploy:
+      mode: global
+      restart_policy:
+        delay: 5s
+    networks:
+      - ferrum
+    volumes:
+      - redis-sentinel:/data
+    depends_on:
+      - redis
+    logging:
+      driver: local
+    profiles:
+      - master
+  redis-ha:
+    image: haproxy:2.8.1-bullseye
+    command:
+      - /bin/bash
+      - -c
+      - "CONF_FILE=haproxy.cfg\n  \n  cat > $$CONF_FILE << EOF\nglobal\n log stdout\
+        \ format raw local0\ndefaults rediscluster\nmode tcp\ntimeout connect  4s\n\
+        timeout server  30s\ntimeout client  30s\n\nfrontend frontend_redis\n  bind\
+        \ :7379 name redis\n  default_backend backend_redis\n\nbackend backend_redis\n\
+        \      option tcp-check\n            tcp-check send \"auth ${REDIS_PASS}\"\
+        \\r\\n\n            tcp-check expect string +OK\n            tcp-check send\
+        \ info\\ replication\\r\\n\n            tcp-check expect string role:master\n\
+        \            tcp-check send QUIT\\r\\n\n      tcp-check expect string +OK\n\
+        EOF\necho \" server ${CLUSTER_NODE_HOST} ${CLUSTER_NODE_IP}:6379 check inter\
+        \ 3s  fall 3  rise 21\" >> $$CONF_FILE\npeers=\"${CLUSTER_NODE_PEERS}\"\n\n\
+        for line in $$peers;do\n  \n  host=$$(echo \"$$line\"|cut -d'/' -f1);\n  ip=$$(echo\
+        \ \"$$line\"|cut -d'/' -f3);\n  port=6379\n  if [ ! -z \"$$host\" ] && [ !\
+        \ -z \"$$ip\" ];then\n  echo \" server $$host $$ip:$$port check inter 3s \
+        \ fall 3  rise 21\" >> $$CONF_FILE\n  fi\n\ndone\n\nredis_master=\"${CLUSTER_NODE_PEERS}\"\
+        \nferrum_cloud_id=\"${FERRUM_CLOUD_ID}\"\nif [ -z \"$$ferrum_cloud_id\" ]\
+        \ || [ ! -z \"$$redis_master\" ];then\n echo \"starting redis-ha\"\n haproxy\
+        \  -f haproxy.cfg\nelse \n  echo \"no redis cluster, closing ha\"\nfi\n"
+    restart: always
+    ports:
+      - ${CLUSTER_NODE_IP}:7379:7379
+      - ${CLUSTER_NODE_IPW}:7379:7379
+    deploy:
+      mode: global
+      restart_policy:
+        delay: 5s
+    networks:
+      - ferrum
+    depends_on:
+      - redis
+    logging:
+      driver: local
+    profiles:
+      - master
+  redis-intel:
+    image: redis:7-bullseye
+    command:
+      - /bin/bash
+      - -c
+      - "CONF_FILE=/data/redis.conf\nif [ ! -f $$CONF_FILE ];then\ncat > $$CONF_FILE\
+        \ << EOF\nrequirepass ${REDIS_INTEL_PASS}\nmasterauth ${REDIS_INTEL_PASS}\n\
+        protected-mode yes\ndaemonize no\ntcp-backlog 511\nport 6380\ntimeout 0\n\
+        tcp-keepalive 300\nmaxclients 100000\nappendonly yes\ndir /data\nreplica-announce-ip\
+        \ ${CLUSTER_NODE_IP}\nreplica-announce-port 6380\nEOF\nelse\nsed -i \"s#^requirepass.*#requirepass\
+        \ ${REDIS_INTEL_PASS}#g\" $$CONF_FILE\nsed -i \"s#^masterauth.*#masterauth\
+        \ ${REDIS_INTEL_PASS}#g\" $$CONF_FILE\nsed -i \"s#^replica-announce-ip.*#replica-announce-ip\
+        \ ${CLUSTER_NODE_IP}#g\" $$CONF_FILE\nfi\n\nroles=\"${ROLES}\"\npeersw=\"\
+        ${CLUSTER_NODE_PEERSW}\"\nroles_count=$$(echo $$roles | grep master | wc -l)\n\
+        if [ $$roles_count = 0 ];then\n  ip=$$(echo \"$$peersw\" | cut -d'/' -f3)\n\
+        \  if [ $$(cat $$CONF_FILE | grep replicaof | wc -l) = 0 ];then\n     echo\
+        \ \"replicaof $$ip 6380\" >> $$CONF_FILE\n     echo \"replica-priority 0\"\
+        \ >> $$CONF_FILE\n  else\n    sed -i \"s#^replicaof.*#replicaof $$ip 6380#g\"\
+        \ $$CONF_FILE\n  fi\nelse          \n    sed -i '/^replica-priority/d' $$CONF_FILE\
+        \          \nfi\n\nredis-server $$CONF_FILE\n"
+    restart: always
+    ports:
+      - ${CLUSTER_NODE_IP}:6380:6380
+      - ${CLUSTER_NODE_IPW}:6380:6380
+    deploy:
+      mode: replicated
+      replicas: 1
+      restart_policy:
+        delay: 5s
+      placement:
+        constraints:
+          - Ferrum_Node=management
+    networks:
+      - ferrum
+    volumes:
+      - redis-intel:/data
+    logging:
+      driver: local
+    profiles:
+      - master
+      - worker
+  redis-intel-sentinel:
+    image: redis:7-bullseye
+    command:
+      - /bin/bash
+      - -c
+      - "CONF_FILE=/data/sentinel.conf\nif [ ! -f $$CONF_FILE ];then\necho \"\" >\
+        \ $$CONF_FILE\necho \"protected-mode no\" >> $$CONF_FILE\necho \"dir /data\"\
+        \ >> $$CONF_FILE\necho \"port 26380\" >> $$CONF_FILE\necho \"sentinel announce-ip\
+        \ ${CLUSTER_NODE_IP}\">>$$CONF_FILE\necho \"sentinel announce-port 26380\"\
+        >>$$CONF_FILE\necho \"sentinel monitor redis ${CLUSTER_REDIS_INTEL_MASTER}\
+        \ 6380 ${CLUSTER_REDIS_INTEL_QUORUM}\" >> $$CONF_FILE\necho \"sentinel auth-pass\
+        \ redis ${REDIS_INTEL_PASS}\" >> $$CONF_FILE \necho \"sentinel down-after-milliseconds\
+        \ redis 60000\" >> $$CONF_FILE\necho \"sentinel failover-timeout redis 180000\"\
+        \ >> $$CONF_FILE\necho \"sentinel parallel-syncs redis 1\" >> $$CONF_FILE\n\
+        else\nsed -i \"s#^sentinel announce-ip.*#sentinel announce-ip ${CLUSTER_NODE_IP}#g\"\
+        \ $$CONF_FILE\nsed -i \"s#^sentinel auth-pass redis.*#sentinel auth-pass redis\
+        \ ${REDIS_INTEL_PASS}#g\" $$CONF_FILE\nfi\n\nredis_master=\"${CLUSTER_NODE_PEERS}\"\
+        \nif [[ ! -z $${redis_master} ]] && [[ ${REDIS_HOST} == \"redis\"* ]];then\n\
+        \  echo \"starting sentinel\"\n  redis-server $$CONF_FILE --sentinel\nelse\n\
+        \  echo \"no redis cluster, closing sentinel\"\n  rm $$CONF_FILE\nfi\n"
+    restart: always
+    ports:
+      - ${CLUSTER_NODE_IP}:26380:26380
+    deploy:
+      mode: global
+      restart_policy:
+        delay: 5s
+    networks:
+      - ferrum
+    volumes:
+      - redis-intel-sentinel:/data
+    depends_on:
+      - redis-intel
+    logging:
+      driver: local
+    profiles:
+      - master
+  redis-intel-ha:
+    image: haproxy:2.8.1-bullseye
+    command:
+      - /bin/bash
+      - -c
+      - "CONF_FILE=haproxy.cfg\n  \n  cat > $$CONF_FILE << EOF\nglobal\n log stdout\
+        \ format raw local0\ndefaults rediscluster\nmode tcp\ntimeout connect  4s\n\
+        timeout server  30s\ntimeout client  30s\n\nfrontend frontend_redis\n  bind\
+        \ :7380 name redis\n  default_backend backend_redis\n\nbackend backend_redis\n\
+        \      option tcp-check\n            tcp-check send \"auth ${REDIS_INTEL_PASS}\"\
+        \\r\\n\n            tcp-check expect string +OK\n            tcp-check send\
+        \ info\\ replication\\r\\n\n            tcp-check expect string role:master\n\
+        \            tcp-check send QUIT\\r\\n\n      tcp-check expect string +OK\n\
+        EOF\necho \" server ${CLUSTER_NODE_HOST} ${CLUSTER_NODE_IP}:6380 check inter\
+        \ 3s  fall 3  rise 21\" >> $$CONF_FILE\npeers=\"${CLUSTER_NODE_PEERS}\"\n\
+        for line in $$peers;do\n  \n  host=$$(echo $$line|cut -d'/' -f1);\n  ip=$$(echo\
+        \ $$line|cut -d'/' -f3);\n  \n  if [ ! -z $$host ] && [ ! -z $$ip ];then\n\
+        \  echo \" server $$host $$ip:6380 check inter 3s  fall 3  rise 21\" >> $$CONF_FILE\n\
+        \  fi\n\ndone\n\nredis_master=\"${CLUSTER_NODE_PEERS}\"\nferrum_cloud_id=\"\
+        ${FERRUM_CLOUD_ID}\"\nif [ -z \"$$ferrum_cloud_id\" ] || [ ! -z \"$$redis_master\"\
+        \ ];then\n echo \"starting redis-intel-ha\"\n haproxy  -f haproxy.cfg\nelse\
+        \ \n  echo \"no redis cluster, closing ha\"\nfi\n"
+    restart: always
+    ports:
+      - ${CLUSTER_NODE_IP}:7380:7380
+      - ${CLUSTER_NODE_IPW}:7380:7380
+    deploy:
+      mode: global
+      restart_policy:
+        delay: 5s
+    networks:
+      - ferrum
+    depends_on:
+      - redis-intel
+    logging:
+      driver: local
+    profiles:
+      - master
+  redis-local:
+    image: redis:7-bullseye
+    command:
+      - /bin/bash
+      - -c
+      - 'CONF_FILE=/data/redis.conf
+
+
+        cat > $$CONF_FILE << EOF
+
+        requirepass ${REDIS_LOCAL_PASS}
+
+        masterauth ${REDIS_LOCAL_PASS}
+
+        protected-mode yes
+
+        port 6381
+
+        daemonize no
+
+        tcp-backlog 511
+
+        timeout 0
+
+        tcp-keepalive 300
+
+        maxclients 100000
+
+        appendonly yes
+
+        dir /data
+
+        EOF
+
+
+
+        redis-server $$CONF_FILE
+
+        '
+    restart: always
+    ports:
+      - ${CLUSTER_NODE_IP}:6381:6381
+      - ${CLUSTER_NODE_IPW}:6381:6381
+    deploy:
+      mode: replicated
+      replicas: 1
+      restart_policy:
+        delay: 5s
+    networks:
+      - ferrum
+    volumes:
+      - redis-local:/data
+    logging:
+      driver: local
+    profiles:
+      - master
+      - worker
+  es:
+    image: ${ES_IMAGE}
+    restart: always
+    environment:
+      - ES_JAVA_OPTS=-Xms128m -Xmx1g
+      - ELASTIC_PASSWORD=${ES_PASS}
+      - discovery.type=single-node
+      - xpack.security.enabled=true
+      - xpack.ml.enabled=false
+      - network.host=0.0.0.0
+      - ROLES=${ROLES}
+      - ES_HOST=${ES_PROXY_HOST}
+      - ES_USER=${ES_USER}
+      - ES_PASS=${ES_PASS}
+      - FERRUM_CLOUD_ID=${FERRUM_CLOUD_ID}
+      - FERRUM_CLOUD_URL=${FERRUM_CLOUD_URL}
+      - FERRUM_CLOUD_TOKEN=${FERRUM_CLOUD_TOKEN}
+      - ES_MULTI_HOST=${ES_MULTI_HOST}
+      - ES_MULTI_USER=${ES_MULTI_USER}
+      - ES_MULTI_PASS=${ES_MULTI_PASS}
+    deploy:
+      mode: replicated
+      replicas: 1
+      restart_policy:
+        delay: 5s
+      placement:
+        constraints:
+          - Ferrum_Node=management
+    ports:
+      - ${CLUSTER_NODE_IP}:9200:9200
+      - ${CLUSTER_NODE_IPW}:9200:9200
+    mem_limit: 2073741824
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    networks:
+      - ferrum
+    volumes:
+      - es:/usr/share/elasticsearch/data
+    logging:
+      driver: local
+    profiles:
+      - master
+  es-ha:
+    image: haproxy:2.8.1-bullseye
+    command:
+      - /bin/bash
+      - -c
+      - "CONF_FILE=haproxy.cfg\n  \n  cat > $$CONF_FILE << EOF\nglobal\n log stdout\
+        \ format raw local0\ndefaults escluster\nmode tcp\ntimeout connect  4s\ntimeout\
+        \ server  30s\ntimeout client  30s\n\nfrontend frontend_es\n  bind :10200\
+        \ name es\n  default_backend backend_es\n\nbackend backend_es\nEOF\n\npeers=\"\
+        ${CLUSTER_ES_PEERS}\"\nif [ ! -z \"$$peers\" ];then\n  backup=\"\";\n  for\
+        \ line in $$peers;do\n    host=$$(echo \"$$line\"|cut -d'/' -f1);\n    ip=$$(echo\
+        \ \"$$line\"|cut -d'/' -f2);\n    \n    if [ ! -z \"$$host\" ] && [ ! -z \"\
+        $$ip\" ];then\n      backup_str=\"\"\n      if [ -z \"$$backup\" ];then\n\
+        \          backup_str=\"\";\n      else\n          backup_str=\"backup\"\n\
+        \      fi\n      backup=\"backup\";\n      echo \" server $$host $$ip:9200\
+        \ check inter 3s  fall 20  rise 20 $$backup_str\" >> $$CONF_FILE\n    fi\n\
+        \n  done\nelse\necho \" server ${CLUSTER_NODE_HOST} ${CLUSTER_NODE_IP}:9200\
+        \ check inter 3s  fall 20  rise 20 \" >> $$CONF_FILE\nfi\n\nes_peers=\"${CLUSTER_ES_PEERS}\"\
+        \nif [ ! -z \"$$es_peers\" ];then\n echo \"starting es-ha\"\n haproxy  -f\
+        \ haproxy.cfg\nelse \n  echo \"no es cluster, closing ha\"\nfi\n"
+    restart: always
+    ports:
+      - ${CLUSTER_NODE_IP}:10200:10200
+      - ${CLUSTER_NODE_IPW}:10200:10200
+    deploy:
+      mode: global
+      restart_policy:
+        delay: 5s
+    networks:
+      - ferrum
+    depends_on:
+      - es
+    logging:
+      driver: local
+    profiles:
+      - master
+  ui:
+    image: ferrumgate/ui.portal:2.3.0
+    restart: always
+    deploy:
+      mode: global
+      restart_policy:
+        delay: 5s
+    networks:
+      - ferrum
+    logging:
+      driver: local
+    profiles:
+      - master
+  rest:
+    image: ferrumgate/rest.portal:2.3.0
+    restart: always
+    ports:
+      - ${REST_HTTP_PORT}:8181
+      - ${REST_HTTPS_PORT}:8443
+    environment:
+      - PORT=8181
+      - REDIS_HOST=${REDIS_PROXY_HOST}
+      - REDIS_PASS=${REDIS_PASS}
+      - REDIS_LOCAL_HOST=${REDIS_LOCAL_HOST}
+      - REDIS_LOCAL_PASS=${REDIS_LOCAL_PASS}
+      - REDIS_INTEL_HOST=${REDIS_INTEL_PROXY_HOST}
+      - REDIS_INTEL_PASS=${REDIS_INTEL_PASS}
+      - BASE_RATE_LIMIT=25
+      - ENCRYPT_KEY=${ENCRYPT_KEY}
+      - ES_HOST=${ES_PROXY_HOST}
+      - ES_USER=${ES_USER}
+      - ES_PASS=${ES_PASS}
+      - ES_INTEL_HOST=${ES_PROXY_HOST}
+      - ES_INTEL_USER=${ES_INTEL_USER}
+      - ES_INTEL_PASS=${ES_INTEL_PASS}
+      - LOG_LEVEL=${LOG_LEVEL}
+      - NODE_ID=${NODE_ID}
+      - FERRUM_CLOUD_ID=${FERRUM_CLOUD_ID}
+      - FERRUM_CLOUD_URL=${FERRUM_CLOUD_URL}
+      - FERRUM_CLOUD_TOKEN=${FERRUM_CLOUD_TOKEN}
+      - FERRUM_CLOUD_IP=${FERRUM_CLOUD_IP}
+      - FERRUM_CLOUD_PORT=${FERRUM_CLOUD_PORT}
+      - CLUSTER_NODE_PUBLIC_KEY=${CLUSTER_NODE_PUBLIC_KEY}
+      - STATIC_FOLDER=/usr/src/app/web
+      - UI_HOST=ui:80
+      - SHARE_PRIVATE_FOLDER=/usr/local/share/ferrumgate/private
+      - SHARE_PUBLIC_FOLDER=/usr/local/share/ferrumgate/public
+    deploy:
+      restart_policy:
+        delay: 5s
+      mode: global
+    depends_on:
+      - redis-ha
+      - es-ha
+    networks:
+      - ferrum
+    volumes:
+      - ferrum:/var/lib/ferrumgate
+      - /usr/local/share/ferrumgate:/usr/local/share/ferrumgate
+    logging:
+      driver: local
+    profiles:
+      - master
+  log:
+    image: ferrumgate/job.log:2.3.0
+    restart: always
+    environment:
+      - REDIS_HOST=${REDIS_PROXY_HOST}
+      - REDIS_PASS=${REDIS_PASS}
+      - REDIS_LOCAL_HOST=${REDIS_LOCAL_HOST}
+      - REDIS_LOCAL_PASS=${REDIS_LOCAL_PASS}
+      - ENCRYPT_KEY=${ENCRYPT_KEY}
+      - ES_HOST=${ES_PROXY_HOST}
+      - ES_USER=${ES_USER}
+      - ES_PASS=${ES_PASS}
+      - LOG_LEVEL=${LOG_LEVEL}
+      - NODE_ID=${NODE_ID}
+      - MODULE_SYSLOG=true
+      - MODULE_AUDIT_TO_ES=false
+      - MODULE_ACTIVITY_TO_ES=false
+      - MODULE_DEVICE_TO_ES=false
+      - MODULE_ACTIVITY_SVC_PARSER=false
+      - FERRUM_CLOUD_ID=${FERRUM_CLOUD_ID}
+    ports:
+      - ${CLUSTER_NODE_IP}:9292:9292/udp
+      - ${CLUSTER_NODE_IP}:9292:9292/tcp
+      - ${CLUSTER_NODE_IPW}:9292:9292/udp
+      - ${CLUSTER_NODE_IPW}:9292:9292/tcp
+    deploy:
+      mode: replicated
+      replicas: ${LOG_REPLICAS:-1}
+      endpoint_mode: vip
+      restart_policy:
+        delay: 5s
+    depends_on:
+      - redis-ha
+    networks:
+      - ferrum
+    logging:
+      driver: local
+    profiles:
+      - master
+  log-parser:
+    image: ferrumgate/job.log:2.3.0
+    restart: always
+    environment:
+      - REDIS_HOST=${REDIS_PROXY_HOST}
+      - REDIS_PASS=${REDIS_PASS}
+      - REDIS_LOCAL_HOST=${REDIS_LOCAL_HOST}
+      - REDIS_LOCAL_PASS=${REDIS_LOCAL_PASS}
+      - ENCRYPT_KEY=${ENCRYPT_KEY}
+      - ES_HOST=${ES_PROXY_HOST}
+      - ES_USER=${ES_USER}
+      - ES_PASS=${ES_PASS}
+      - LOG_LEVEL=${LOG_LEVEL}
+      - NODE_ID=${NODE_ID}
+      - MODULE_SYSLOG=false
+      - MODULE_AUDIT_TO_ES=true
+      - MODULE_ACTIVITY_TO_ES=true
+      - MODULE_DEVICE_TO_ES=true
+      - MODULE_ACTIVITY_SVC_PARSER=true
+      - FERRUM_CLOUD_ID=${FERRUM_CLOUD_ID}
+    deploy:
+      mode: replicated
+      replicas: ${LOG_PARSER_REPLICAS:-1}
+      endpoint_mode: vip
+      restart_policy:
+        delay: 5s
+    networks:
+      - ferrum
+    depends_on:
+      - redis-ha
+    logging:
+      driver: local
+    profiles:
+      - master
+  task:
+    image: ferrumgate/job.task:2.3.0
+    restart: always
+    environment:
+      - REDIS_HOST=${REDIS_PROXY_HOST}
+      - REDIS_PASS=${REDIS_PASS}
+      - REDIS_LOCAL_HOST=${REDIS_LOCAL_HOST}
+      - REDIS_LOCAL_PASS=${REDIS_LOCAL_PASS}
+      - REDIS_INTEL_HOST=${REDIS_INTEL_PROXY_HOST}
+      - REDIS_INTEL_PASS=${REDIS_INTEL_PASS}
+      - ENCRYPT_KEY=${ENCRYPT_KEY}
+      - ES_HOST=${ES_PROXY_HOST}
+      - ES_USER=${ES_USER}
+      - ES_PASS=${ES_PASS}
+      - ES_INTEL_HOST=${ES_PROXY_HOST}
+      - ES_INTEL_USER=${ES_INTEL_USER}
+      - ES_INTEL_PASS=${ES_INTEL_PASS}
+      - LOG_LEVEL=${LOG_LEVEL}
+      - NODE_ID=${NODE_ID}
+      - MODULE_IP_INTELLIGENCE=true
+      - MODULE_FQDN_INTELLIGENCE=true
+      - FERRUM_CLOUD_ID=${FERRUM_CLOUD_ID}
+    deploy:
+      mode: global
+      restart_policy:
+        delay: 5s
+    networks:
+      - ferrum
+    depends_on:
+      - redis-ha
+    logging:
+      driver: local
+    profiles:
+      - master
+  node:
+    image: ferrumgate/job.task:2.3.0
+    restart: always
+    environment:
+      - ROLES=${ROLES}
+      - REDIS_HOST=${REDIS_PROXY_HOST}
+      - REDIS_PASS=${REDIS_PASS}
+      - REDIS_LOCAL_HOST=${REDIS_LOCAL_HOST}
+      - REDIS_LOCAL_PASS=${REDIS_LOCAL_PASS}
+      - REDIS_INTEL_HOST=${REDIS_INTEL_PROXY_HOST}
+      - REDIS_INTEL_PASS=${REDIS_INTEL_PASS}
+      - ENCRYPT_KEY=${ENCRYPT_KEY}
+      - ES_HOST=${ES_PROXY_HOST}
+      - ES_USER=${ES_USER}
+      - ES_PASS=${ES_PASS}
+      - ES_INTEL_HOST=${ES_PROXY_HOST}
+      - ES_INTEL_USER=${ES_INTEL_USER}
+      - ES_INTEL_PASS=${ES_INTEL_PASS}
+      - NODE_ID=${NODE_ID}
+      - VERSION=${VERSION}
+      - CLUSTER_NODE_HOST=${CLUSTER_NODE_HOST}
+      - CLUSTER_NODE_IP=${CLUSTER_NODE_IP}
+      - CLUSTER_NODE_PORT=${CLUSTER_NODE_PORT}
+      - CLUSTER_NODE_IPW=${CLUSTER_NODE_IPW}
+      - CLUSTER_NODE_PORTW=${CLUSTER_NODE_PORTW}
+      - CLUSTER_NODE_PUBLIC_KEY=${CLUSTER_NODE_PUBLIC_KEY}
+      - FERRUM_CLOUD_ID=${FERRUM_CLOUD_ID}
+      - FERRUM_CLOUD_URL=${FERRUM_CLOUD_URL}
+      - FERRUM_CLOUD_TOKEN=${FERRUM_CLOUD_TOKEN}
+      - MODULE_NODE=true
+    extra_hosts:
+      - registry.ferrumgate.zero:192.168.88.40
+    deploy:
+      mode: global
+      restart_policy:
+        delay: 5s
+    networks:
+      - ferrum
+    depends_on:
+      - redis-ha
+    logging:
+      driver: local
+    profiles:
+      - master
+      - worker
+  mlservice:
+    build: ./mlservice
+    command:
+      - python
+      - -u
+      - /mlservice/pump.py
+    restart: always
+    user: 0:0
+    volumes:
+      - /var/log/mysql/general.log:/logs/general.log:ro
+      - /usr/local/bin/ferrumgate:/usr/local/bin/ferrumgate:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /usr/bin/docker:/usr/bin/docker:ro
+      - /usr/libexec/docker/cli-plugins:/usr/libexec/docker/cli-plugins:ro
+      - /etc/ferrumgate:/etc/ferrumgate:ro
+    environment:
+      LOG_PATH: /logs/general.log
+      DEST_URL: https://bbdb863cf9bc.ngrok-free.app/ingest_sql_batch
+      INGEST_TOKEN: set-a-strong-random-token
+      BATCH_SIZE: '1'
+      FLUSH_SECS: '0.5'
+      FG_GATEWAY_ID: ds2kybrtdx20dquq
+      FG_CLI: /usr/local/bin/ferrumgate
+      DEST_IP: 172.28.28.2
+      DEST_PORT: '3306'
+      DOCKER_BIN: /usr/bin/docker
+      FG_ENV_FILE: /etc/ferrumgate/env
+      GATEWAY_YAML: /etc/ferrumgate/gateway.ds2kybrtdx20dquq.yaml
