@@ -26,8 +26,6 @@ The system integrates:
 
 ---
 
-## Repository Structure
-
 ## Setup Instructions
 
 ### 1. Install FerrumGate (Host VM)
