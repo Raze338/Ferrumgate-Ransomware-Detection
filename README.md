@@ -29,7 +29,7 @@ The trained model is served as a FastAPI microservice. In deployment, a forwarde
 
 ## Demo
 
-![Real-time block](docs/demo.png)
+![Real-time block](docs/demo.gif)
 
 *A ransomware-like query is classified as malicious, the gateway is stopped, and the client tunnel disconnects, proving real-time detection and containment.*
 
